@@ -1,0 +1,110 @@
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+// -------- PIN DEFINITIONS --------
+#define VIBRATION_PIN 34   // Piezo DO (DIGITAL)
+#define LDR_PIN       35   // LDR (ANALOG)
+#define BUZZER_PIN    25
+#define LED_PIN       26
+
+// -------- BLE UUIDs --------
+#define SERVICE_UUID        "12345678-1234-1234-1234-1234567890ab"
+#define CHARACTERISTIC_UUID "abcdefab-1234-5678-1234-abcdefabcdef"
+
+BLECharacteristic *pCharacteristic;
+bool deviceConnected = false;
+
+// -------- VARIABLES --------
+int ldrBaseline = 0;
+unsigned long lastTriggerTime = 0;
+const unsigned long lockoutTime = 1000;
+
+// -------- BLE CALLBACKS --------
+class MyServerCallbacks: public BLEServerCallbacks {
+  void onConnect(BLEServer* pServer) {
+    deviceConnected = true;
+  }
+  void onDisconnect(BLEServer* pServer) {
+    deviceConnected = false;
+  }
+};
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(VIBRATION_PIN, INPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+
+  // -------- BLE SETUP --------
+  BLEDevice::init("Smart Badminton System");
+  BLEServer *pServer = BLEDevice::createServer();
+  pServer->setCallbacks(new MyServerCallbacks());
+
+  BLEService *pService = pServer->createService(SERVICE_UUID);
+
+  pCharacteristic = pService->createCharacteristic(
+                      CHARACTERISTIC_UUID,
+                      BLECharacteristic::PROPERTY_NOTIFY
+                    );
+
+  pCharacteristic->addDescriptor(new BLE2902());
+  pService->start();
+
+  BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
+  pAdvertising->start();
+
+  Serial.println("BLE Ready. Open nRF Connect.");
+
+  // -------- LDR BASELINE --------
+  delay(1000);
+  int sum = 0;
+  for (int i = 0; i < 20; i++) {
+    sum += analogRead(LDR_PIN);
+    delay(50);
+  }
+  ldrBaseline = sum / 20;
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  // -------- NET TOUCH --------
+  if (digitalRead(VIBRATION_PIN) == HIGH &&
+      currentTime - lastTriggerTime > lockoutTime) {
+
+    triggerAlert("NET TOUCH DETECTED");
+  }
+
+  // -------- OUT OF BOUNDS --------
+  int ldrValue = analogRead(LDR_PIN);
+  if (ldrValue < (ldrBaseline - 700) &&
+      currentTime - lastTriggerTime > lockoutTime) {
+
+    triggerAlert("OUT OF BOUNDS DETECTED");
+  }
+
+  delay(100);
+}
+
+// -------- ALERT FUNCTION --------
+void triggerAlert(String message) {
+  Serial.println(message);
+
+  digitalWrite(BUZZER_PIN, HIGH);
+  digitalWrite(LED_PIN, HIGH);
+
+  if (deviceConnected) {
+    pCharacteristic->setValue(message.c_str());
+    pCharacteristic->notify();
+  }
+
+  delay(500);
+
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+
+  lastTriggerTime = millis();
+}
